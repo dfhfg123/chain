@@ -46,7 +46,7 @@ frontend/
   src/components/      # UI 组件、图表、筛选栏
   dist/                # 构建产物（由后端直接托管）
 demo_data/             # 合成示例导入文件（销售订单 CSV + 手动上传演示数据包）
-scripts/               # setup.sh / run_dev.sh / run_tests.sh / e2e_demo.py
+scripts/               # setup.sh / run_dev.sh / start_bg.sh / stop_bg.sh / run_tests.sh / e2e_demo.py
 docs/                  # API、业务口径、验收对照与运维说明
 ```
 
@@ -58,7 +58,9 @@ docs/                  # API、业务口径、验收对照与运维说明
 git clone <repo> && cd chain
 chmod +x scripts/*.sh
 scripts/setup.sh        # 创建 .venv、安装依赖、构建前端
-scripts/run_dev.sh      # 启动服务（默认 http://127.0.0.1:8000）
+scripts/run_dev.sh      # 启动服务（前台运行，默认 http://127.0.0.1:8000）
+scripts/start_bg.sh      # 后台启动服务（关闭终端后仍在运行，日志 data/server.log）
+scripts/stop_bg.sh       # 停止后台服务
 ```
 
 打开 <http://127.0.0.1:8000/>，默认密码 `admin123`。登录后页面右上角显示当前「数据环境」（模拟数据 / 手动上传数据 / 外部真实数据）及记录数，点击可打开三态切换面板。
@@ -89,6 +91,8 @@ APP_PORT=8000 \
 scripts/run_dev.sh
 ```
 
+> 关闭终端后服务会被一并关闭，导致页面报「无法连接后端服务」。需要长期运行时请用 `scripts/start_bg.sh` 后台启动，停止用 `scripts/stop_bg.sh`。
+>
 > 建议使用 `scripts/run_dev.sh` 或等效的 `uvicorn backend.app.main:app --host 0.0.0.0 --port 8000` 启动（需 `PYTHONPATH=.`）。首次启动自动初始化 SQLite 数据库、默认单位换算与邮件配置（默认 dry-run）。
 
 ### 环境变量

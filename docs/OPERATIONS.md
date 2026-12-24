@@ -15,8 +15,12 @@
 ## 2. 启动与停止
 
 ```bash
-# 开发/单机启动
+# 开发/单机启动（前台运行，关闭终端即停止）
 scripts/run_dev.sh
+
+# 后台启动（关闭终端后继续运行；日志 data/server.log，PID data/server.pid）
+scripts/start_bg.sh
+scripts/stop_bg.sh
 
 # 或显式指定环境变量
 APP_DATA_DIR=/var/lib/chain-data \
