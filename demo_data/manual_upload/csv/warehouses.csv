@@ -1,0 +1,5 @@
+﻿仓库编码,仓库名称,所属工厂编码,是否可共享库存
+WH-SZ-MAIN,华东主仓,MFG-SZ,是
+WH-SZ-LOCK,华东隔离仓（不共享）,MFG-SZ,否
+WH-FS-MAIN,华南主仓,MFG-FS,是
+WH-FS-HUB,华南中转仓,MFG-FS,是
