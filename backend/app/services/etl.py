@@ -13,6 +13,7 @@ from typing import Any
 from openpyxl import load_workbook
 
 from .. import config, db
+from . import data_env
 from ..util import (
     clean_code,
     clean_text,
@@ -647,7 +648,7 @@ def process_import_task(conn, task_id: int, params: dict, log_fn) -> dict:
                 if not code or not name or not fcode:
                     raise RowError("仓库编码/名称/工厂编码不能为空")
                 if not _master_exists(conn, "factories", fcode):
-                    raise RowError(f"未知工厂编码：{fcode}")
+                    raise RowError(f"未知工厂编码：{fcode}（请先导入「工厂」主数据）")
                 action = _upsert(conn, "warehouses", "code", {"code": code, "name": name, "factory_code": fcode, "shareable": 1 if parse_bool(rec.get("shareable"), True) else 0}, is_simulated, batch_id, ts)
                 key_parts = [code]
             elif dataset_type in ("products", "materials"):
@@ -693,10 +694,10 @@ def process_import_task(conn, task_id: int, params: dict, log_fn) -> dict:
                 if not order_no or not customer or not product_code:
                     raise RowError("订单号/客户编码/产品编码不能为空")
                 if not _master_exists(conn, "customers", customer):
-                    raise RowError(f"未知客户编码：{customer}")
+                    raise RowError(f"未知客户编码：{customer}（请先导入「客户」主数据）")
                 prod = _master_exists(conn, "products", product_code)
                 if not prod:
-                    raise RowError(f"未知产品编码：{product_code}")
+                    raise RowError(f"未知产品编码：{product_code}（请先导入「产品」主数据）")
                 order_date = _parse_required_date(rec, "order_date", "下单日期")
                 required_date = _parse_required_date(rec, "required_date", "要求交付日期")
                 ordered = _parse_required_num(rec, "ordered_qty", "订单数量", positive=True)
@@ -731,10 +732,10 @@ def process_import_task(conn, task_id: int, params: dict, log_fn) -> dict:
                 if not plan_no or not fcode or not product_code:
                     raise RowError("计划号/工厂编码/产品编码不能为空")
                 if not _master_exists(conn, "factories", fcode):
-                    raise RowError(f"未知工厂编码：{fcode}")
+                    raise RowError(f"未知工厂编码：{fcode}（请先导入「工厂」主数据）")
                 prod = _master_exists(conn, "products", product_code)
                 if not prod:
-                    raise RowError(f"未知产品编码：{product_code}")
+                    raise RowError(f"未知产品编码：{product_code}（请先导入「产品」主数据）")
                 plan_date = _parse_required_date(rec, "plan_date", "计划日期")
                 planned = _parse_required_num(rec, "planned_qty", "计划数量", positive=True)
                 actual = parse_number(rec.get("actual_qty"))
@@ -771,10 +772,10 @@ def process_import_task(conn, task_id: int, params: dict, log_fn) -> dict:
                 if not product_code or not material_code:
                     raise RowError("产品编码与物料编码不能为空")
                 if not _master_exists(conn, "products", product_code):
-                    raise RowError(f"未知产品编码：{product_code}")
+                    raise RowError(f"未知产品编码：{product_code}（请先导入「产品」主数据）")
                 mat = _master_exists(conn, "materials", material_code)
                 if not mat:
-                    raise RowError(f"未知物料编码：{material_code}")
+                    raise RowError(f"未知物料编码：{material_code}（请先导入「物料」主数据）")
                 qty_per = _parse_required_num(rec, "qty_per", "单位用量", positive=True)
                 scrap_raw = parse_number(rec.get("scrap_rate"))
                 scrap = 0.0 if scrap_raw is None else scrap_raw
@@ -814,10 +815,10 @@ def process_import_task(conn, task_id: int, params: dict, log_fn) -> dict:
                 if not fcode or not wcode or not item_code:
                     raise RowError("工厂/仓库/物料编码不能为空")
                 if not _master_exists(conn, "factories", fcode):
-                    raise RowError(f"未知工厂编码：{fcode}")
+                    raise RowError(f"未知工厂编码：{fcode}（请先导入「工厂」主数据）")
                 wh = _master_exists(conn, "warehouses", wcode)
                 if not wh:
-                    raise RowError(f"未知仓库编码：{wcode}")
+                    raise RowError(f"未知仓库编码：{wcode}（请先导入「仓库」主数据）")
                 if wh["factory_code"] != fcode:
                     raise RowError(f"仓库 {wcode} 不属于工厂 {fcode}")
                 item_type = clean_text(rec.get("item_type")).lower() or None
@@ -841,7 +842,7 @@ def process_import_task(conn, task_id: int, params: dict, log_fn) -> dict:
                         item = _master_exists(conn, "products", item_code)
                         item_type = "product"
                     if not item:
-                        raise RowError(f"未知物料/产品编码：{item_code}")
+                        raise RowError(f"未知物料/产品编码：{item_code}（请先导入「产品」或「物料」主数据）")
                 on_hand = _parse_required_num(rec, "on_hand_qty", "在手数量")
                 reserved = parse_number(rec.get("reserved_qty"))
                 reserved = 0.0 if reserved is None else reserved
@@ -877,12 +878,12 @@ def process_import_task(conn, task_id: int, params: dict, log_fn) -> dict:
                 if not po_no or not supplier or not fcode or not material_code:
                     raise RowError("采购单号/供应商/工厂/物料不能为空")
                 if not _master_exists(conn, "suppliers", supplier):
-                    raise RowError(f"未知供应商编码：{supplier}")
+                    raise RowError(f"未知供应商编码：{supplier}（请先导入「供应商」主数据）")
                 if not _master_exists(conn, "factories", fcode):
-                    raise RowError(f"未知工厂编码：{fcode}")
+                    raise RowError(f"未知工厂编码：{fcode}（请先导入「工厂」主数据）")
                 mat = _master_exists(conn, "materials", material_code)
                 if not mat:
-                    raise RowError(f"未知物料编码：{material_code}")
+                    raise RowError(f"未知物料编码：{material_code}（请先导入「物料」主数据）")
                 order_date = _parse_required_date(rec, "order_date", "采购下单日期")
                 promised = _parse_required_date(rec, "promised_date", "承诺到货日期")
                 ordered = _parse_required_num(rec, "ordered_qty", "订购数量", positive=True)
@@ -984,6 +985,12 @@ def process_import_task(conn, task_id: int, params: dict, log_fn) -> dict:
         """UPDATE data_sources SET last_run_at=?, last_result=?, last_error=NULL, status='ready', updated_at=? WHERE code='file_upload'""",
         (ts_end, f"数据集 {dataset_type}：新增 {inserted}，更新 {updated}，跳过 {skipped}", ts_end),
     )
+    # 仅当确实写入了手动上传的「业务事实数据」时才切换到「手动上传数据」环境：
+    # 1) 全部行报错（如主数据尚未导入）时不再把用户切到空环境；
+    # 2) 只导入主数据（工厂/仓库/产品/物料/供应商/客户）时保持原环境，等业务数据导入后再切换。
+    FACT_DATASETS = {"sales_orders", "production_plans", "bom", "inventory", "purchase_orders"}
+    if not is_simulated and dataset_type in FACT_DATASETS and (inserted + updated) > 0:
+        data_env.set_mode(data_env.MODE_MANUAL, conn)
     log_fn(f"导入完成：总行数 {len(rows)}，新增 {inserted}，更新 {updated}，跳过 {skipped}，警告 {len(warnings)}，错误 {len(errors)}")
     return result
 

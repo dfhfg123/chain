@@ -184,6 +184,10 @@ export default function DataImport({ datasets, refreshTick, notify, onDataChange
               ariaLabel="目标数据集"
             />
           </Field>
+          <Notice tone="info">
+            建议导入顺序：<b>工厂 → 仓库 → 产品 → 物料 → 供应商 → 客户 → BOM → 销售订单 → 生产计划 → 库存快照 → 采购订单</b>。
+            主数据必须先于业务数据导入，否则会报「未知客户编码 / 未知产品编码」等错误。
+          </Notice>
           {dataset && (
             <div className="dataset-schema">
               <div className="schema-head"><b>字段要求</b><Button size="sm" variant="ghost" icon={FileDown} onClick={downloadTemplate}>下载模板 CSV</Button></div>
@@ -296,6 +300,12 @@ export default function DataImport({ datasets, refreshTick, notify, onDataChange
           </div>
           {lastBatch.warnings?.length > 0 && <Warnings items={lastBatch.warnings} />}
           {lastBatch.errors?.length > 0 && <Notice tone="danger"><b>错误行明细：</b><ul>{lastBatch.errors.map((e, i) => <li key={i}>{e}</li>)}</ul></Notice>}
+          {lastBatch.errors?.some((e) => String(e).includes('请先导入')) && (
+            <Notice tone="amber">
+              上述错误是<b>主数据缺失</b>导致的：本数据集引用了尚未导入的工厂/仓库/产品/物料/供应商/客户编码。
+              请先按「工厂 → 仓库 → 产品 → 物料 → 供应商 → 客户」顺序导入主数据，再重新提交本数据集即可（已导入的主数据不会重复）。
+            </Notice>
+          )}
           <div className="form-actions"><Button icon={Table2} onClick={() => { setLastBatch(null); setUploaded(null); setPreview(null); setSheets([]); setMapping({}); setValidation(null) }}>继续导入其他文件</Button></div>
         </Card>
       )}

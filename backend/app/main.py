@@ -471,8 +471,8 @@ def import_commit(payload: dict = Body(...)):
             (dataset_type, meta["filename"], sheet_used, dumps(mapping), ts, preview.get("row_count", 0), 1 if import_simulated else 0),
         )
         batch_id = cur.lastrowid
-        # Manual uploads belong to the manual environment; simulated test imports stay in simulated mode.
-        data_env.set_mode(data_env.MODE_SIMULATED if import_simulated else data_env.MODE_MANUAL, conn)
+        # 数据环境切换放在 ETL 任务真正写入成功后（见 etl.process_import_task），
+        # 全部行报错时不再把用户切到空的「手动上传数据」环境。
     params = {
         "batch_id": batch_id, "file_id": file_id, "sheet_name": sheet_used,
         "dataset_type": dataset_type, "mapping": mapping,
