@@ -199,4 +199,4 @@ QQ 邮箱 SMTP 参数：服务器 `smtp.qq.com`，端口 `465`，加密方式 `S
 - **边界/缺口**：当前外部数据源只有行业背景指标（World Bank WDI），**不存在可映射到工厂/仓库/物料/订单/库存/采购的外部业务事实数据源**；外部环境下内部运营看板为空，不混合汇总。下一步如需真实外部业务数据，需新增供应商/物流/LME 等外部 API 数据源与实体映射规则（如供应商主数据匹配、物料编码映射、时区/币种/单位换算、增量同步与冲突处理），并补充对应数据质量与权限治理。
 - **实测**：本机已触发一次 World Bank 抓取，任务 `success`，15 项指标共 990 个年度数据点（每项 66 个年度观测）；最新年度值优先取最近一个非空观测，例如 `NV.IND.MANF.ZS` 2025 年 15.1447%、`NV.IND.MANF.KD` 2024 年 14.81 万亿美元（不变价）、`LP.LPI.OVRL.XQ` 2022 年 3.0 分。
 
-- 功能清单见 [docs/FEATURES.md](docs/FEATURES.md)，详细口径见 [docs/METRICS_AND_RULES.md](docs/METRICS_AND_RULES.md)，API 说明见 [docs/API.md](docs/API.md)，PRD 验收对照见 [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md)，运维说明见 [docs/OPERATIONS.md](docs/OPERATIONS.md)。
+- 页面功能说明（用户版）见 [docs/USER_GUIDE.md](docs/USER_GUIDE.md)，功能清单见 [docs/FEATURES.md](docs/FEATURES.md)，详细口径见 [docs/METRICS_AND_RULES.md](docs/METRICS_AND_RULES.md)，API 说明见 [docs/API.md](docs/API.md)，PRD 验收对照见 [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md)，运维说明见 [docs/OPERATIONS.md](docs/OPERATIONS.md)。
