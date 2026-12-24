@@ -25,6 +25,12 @@ const SHEET_HINTS = {
   production_plans: ['生产计划'], inventory: ['库存'], purchase_orders: ['采购订单'],
 }
 
+// 建议导入顺序：主数据先于业务数据
+const DATASET_ORDER = [
+  'factories', 'warehouses', 'products', 'materials', 'suppliers', 'customers',
+  'bom', 'sales_orders', 'production_plans', 'inventory', 'purchase_orders',
+]
+
 function matchSheet(datasetKey, sheetNames, current) {
   const hints = SHEET_HINTS[datasetKey] || []
   const hit = (s) => hints.some((h) => String(s).includes(h))
@@ -47,6 +53,8 @@ export default function DataImport({ datasets, refreshTick, notify, onDataChange
   const [validation, setValidation] = useState(null)
   const [validating, setValidating] = useState(false)
   const [committing, setCommitting] = useState(false)
+  const [bulkRunning, setBulkRunning] = useState(false)
+  const [bulkResults, setBulkResults] = useState([])
   const [lastBatch, setLastBatch] = useState(null)
   const inputRef = useRef(null)
   const batchesRes = useLoad(() => api('/import/batches'), [refreshTick])
@@ -139,6 +147,54 @@ export default function DataImport({ datasets, refreshTick, notify, onDataChange
     } catch (e) { notifyErr(e.message) } finally { setCommitting(false) }
   }
 
+  async function importAllSheets() {
+    if (!uploaded || !sheets.length) return
+    const targets = DATASET_ORDER
+      .map((key) => ({ key, sheet: matchSheet(key, sheets, null), label: (dsMeta.find((d) => d.key === key) || {}).label || key }))
+      .filter((t) => t.sheet)
+    if (!targets.length) { notifyErr('没有识别到可导入的工作表'); return }
+    if (!window.confirm(`将按「主数据 → 业务数据」顺序自动导入 ${targets.length} 张工作表（共 ${targets.length} 个数据集），是否继续？`)) return
+    setBulkRunning(true)
+    setBulkResults([])
+    setLastBatch(null)
+    let okCount = 0
+    try {
+      for (const t of targets) {
+        setBulkResults((r) => [...r, { key: t.key, label: t.label, sheet: t.sheet, status: 'running' }])
+        try {
+          const sug = await api('/import/suggest', { method: 'POST', body: { file_id: uploaded.file_id, dataset_type: t.key, sheet_name: t.sheet } })
+          const map = sug.suggested_mapping || {}
+          if (!sug.validation?.valid) {
+            setBulkResults((r) => r.map((x) => x.key === t.key ? { ...x, status: 'failed', message: `映射校验未通过：${(sug.validation?.missing || []).join('、') || '未知原因'}` } : x))
+            continue
+          }
+          const res = await api('/import/commit', {
+            method: 'POST',
+            body: { file_id: uploaded.file_id, dataset_type: t.key, sheet_name: t.sheet, mapping: map, idempotency_key: crypto.randomUUID() },
+          })
+          const task = await new Promise((resolve) => pollTask(res.task.id, resolve))
+          const batchId = res.batch?.id
+          const detail = batchId ? await api(`/import/batches/${batchId}`) : res.batch
+          if (task.status !== 'success') {
+            setBulkResults((r) => r.map((x) => x.key === t.key ? { ...x, status: 'failed', message: task.error || '导入任务失败' } : x))
+            continue
+          }
+          okCount += 1
+          setBulkResults((r) => r.map((x) => x.key === t.key ? {
+            ...x, status: 'done', batchId, inserted: detail?.inserted_rows ?? 0, updated: detail?.updated_rows ?? 0,
+            skipped: detail?.skipped_rows ?? 0, warnings: detail?.warning_count ?? 0, errors: detail?.error_count ?? 0,
+            firstError: (detail?.errors || [])[0] || '',
+          } : x))
+        } catch (e) {
+          setBulkResults((r) => r.map((x) => x.key === t.key ? { ...x, status: 'failed', message: e.message } : x))
+        }
+      }
+      await batchesRes.reload(true)
+      if (onDataChanged) onDataChanged()
+      toastNotify(`批量导入完成：成功 ${okCount} / ${targets.length} 张工作表`)
+    } finally { setBulkRunning(false) }
+  }
+
   function downloadTemplate() {
     if (!dataset) return
     const headers = dataset.fields.map((f) => f.label)
@@ -209,7 +265,10 @@ export default function DataImport({ datasets, refreshTick, notify, onDataChange
           </div>
           <div className="form-actions">
             <Button variant="primary" icon={CloudUpload} onClick={handleUpload} disabled={!file || uploading}>{uploading ? '上传解析中…' : '上传并解析'}</Button>
-            {uploaded && <Button icon={RefreshCw} onClick={() => { setUploaded(null); setPreview(null); setSheets([]); setMapping({}); setValidation(null); setLastBatch(null) }}>重新上传</Button>}
+            {uploaded && sheets.length > 1 && (
+              <Button icon={Play} onClick={importAllSheets} disabled={bulkRunning}>{bulkRunning ? '正在批量导入…' : '一键按顺序导入全部工作表'}</Button>
+            )}
+            {uploaded && <Button icon={RefreshCw} onClick={() => { setUploaded(null); setPreview(null); setSheets([]); setMapping({}); setValidation(null); setLastBatch(null); setBulkResults([]) }}>重新上传</Button>}
           </div>
           {uploaded && (
             <div className="uploaded-info">
@@ -285,6 +344,31 @@ export default function DataImport({ datasets, refreshTick, notify, onDataChange
             <span className="hint-line">提交后由后台任务执行标准化与入库；完成后自动刷新异常预警。</span>
           </div>
           {!validation?.valid && <Notice tone="amber">请先点击「校验映射」并修正必填字段映射后再提交。</Notice>}
+        </Card>
+      )}
+
+      {bulkResults.length > 0 && (
+        <Card title="批量导入结果（按主数据 → 业务数据顺序）" subtitle={bulkRunning ? '正在逐张工作表导入，请稍候…' : `共 ${bulkResults.length} 张工作表`}>
+          <div className="table-scroll">
+            <table className="data-table dense">
+              <thead><tr><th>数据集</th><th>工作表</th><th>状态</th><th>新增 / 更新 / 跳过</th><th>警告 / 错误</th></tr></thead>
+              <tbody>
+                {bulkResults.map((r) => (
+                  <tr key={r.key}>
+                    <td><b>{r.label}</b></td>
+                    <td>{r.sheet}</td>
+                    <td>{r.status === 'running' ? <Badge tone="amber">导入中…</Badge> : r.status === 'done'
+                      ? <Badge tone={r.errors ? 'amber' : 'teal'}>完成 #{r.batchId}</Badge>
+                      : <Badge tone="danger">失败</Badge>}</td>
+                    <td className="mono">{r.status === 'done' ? `${r.inserted} / ${r.updated} / ${r.skipped}` : '—'}</td>
+                    <td>{r.status === 'done'
+                      ? <span className="flag-line">{r.warnings ? <Badge tone="amber">警告 {r.warnings}</Badge> : null}{r.errors ? <Badge tone="danger">错误 {r.errors}</Badge> : null}{!r.warnings && !r.errors ? <span className="muted">无</span> : null}</span>
+                      : <span className="muted small-text">{r.message || r.firstError || '—'}</span>}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </Card>
       )}
 
