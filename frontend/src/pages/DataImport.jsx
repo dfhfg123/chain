@@ -18,6 +18,21 @@ const STEPS = [
   { key: 4, label: '提交导入任务' },
 ]
 
+// 数据集 → 工作簿中通常对应的表名关键字（用于切换数据集时自动选中工作表）
+const SHEET_HINTS = {
+  factories: ['工厂'], warehouses: ['仓库'], products: ['产品'], materials: ['物料'],
+  suppliers: ['供应商'], customers: ['客户'], bom: ['BOM', 'bom'], sales_orders: ['销售订单'],
+  production_plans: ['生产计划'], inventory: ['库存'], purchase_orders: ['采购订单'],
+}
+
+function matchSheet(datasetKey, sheetNames, current) {
+  const hints = SHEET_HINTS[datasetKey] || []
+  const hit = (s) => hints.some((h) => String(s).includes(h))
+  if (current && hit(current)) return current
+  const found = (sheetNames || []).find(hit)
+  return found || null
+}
+
 export default function DataImport({ datasets, refreshTick, notify, onDataChanged }) {
   const dsMeta = datasets || []
   const [datasetKey, setDatasetKey] = useState('sales_orders')
@@ -48,7 +63,9 @@ export default function DataImport({ datasets, refreshTick, notify, onDataChange
       setUploaded(up)
       const sh = await api(`/import/files/${up.file_id}/sheets`)
       setSheets(sh.sheets || [])
-      const first = up.ext === '.csv' ? 'CSV' : ((sh.sheets || [])[0] || '')
+      const first = up.ext === '.csv'
+        ? 'CSV'
+        : (matchSheet(datasetKey, sh.sheets || [], null) || (sh.sheets || [])[0] || '')
       setSheet(first)
       await loadPreview(up.file_id, first)
       toastNotify(`文件「${up.filename}」上传成功`)
@@ -80,6 +97,9 @@ export default function DataImport({ datasets, refreshTick, notify, onDataChange
 
   useEffect(() => {
     if (!uploaded || !preview) return
+    // 切换数据集时，若当前工作表明显不属于该数据集，自动切到工作簿中对应的那张表
+    const target = matchSheet(datasetKey, sheets, preview.sheet_name)
+    if (target && target !== preview.sheet_name) { changeSheet(target); return }
     let cancelled = false
     ;(async () => {
       try {
@@ -136,6 +156,10 @@ export default function DataImport({ datasets, refreshTick, notify, onDataChange
   const batches = batchesRes.data?.batches || []
   const columns = preview?.columns || []
   const sampleRows = preview?.sample_rows || []
+  const mappedCount = dataset ? dataset.fields.filter((f) => mapping[f.key]).length : 0
+  const expectedSheet = preview && dataset && sheets.length > 1 && mappedCount === 0
+    ? matchSheet(datasetKey, sheets, null)
+    : null
 
   return (
     <div className="page">
@@ -220,6 +244,13 @@ export default function DataImport({ datasets, refreshTick, notify, onDataChange
       {preview && dataset && (
         <Card title="3. 字段映射与校验" subtitle="系统已根据表头自动建议映射，可逐字段调整；带 * 为必填字段"
           actions={<Button icon={CheckCircle2} onClick={validateNow} disabled={validating}>{validating ? '校验中…' : '校验映射'}</Button>}>
+          {preview && dataset && mappedCount === 0 && (
+            <Notice tone="amber">
+              当前工作表 <b>{preview.sheet_name}</b> 的列（{columns.map((c) => c.name).join('、') || '无'}）与数据集「{dataset.label}」的字段没有一个能对上，
+              很可能是<b>工作表选错了</b>：下拉选项来自当前工作表的表头列。
+              {expectedSheet ? <>请回到步骤 2 点击工作表 <b>{expectedSheet}</b>。</> : <>请到步骤 2 切换工作表，或检查上传的文件是否属于该数据集。</>}
+            </Notice>
+          )}
           {validation && (
             validation.valid
               ? <Notice tone="success" icon={CheckCircle2}>字段映射校验通过，可以提交导入任务。</Notice>
