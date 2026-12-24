@@ -1,0 +1,287 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  CheckCircle2, CloudUpload, Database, FileDown, FileSpreadsheet, Info, Play, RefreshCw,
+  RotateCw, Table2, XCircle,
+} from 'lucide-react'
+import { api, pollTask, uploadFile } from '../api'
+import Select from '../components/Select'
+import { fmtBytes, fmtDateTime } from '../format'
+import { useLoad } from '../hooks'
+import {
+  Badge, Button, Card, DataTable, Empty, ErrorBox, Field, Notice, SectionTitle, Spinner, Warnings, cx,
+} from '../components/Ui'
+
+const STEPS = [
+  { key: 1, label: '选择数据集与上传文件' },
+  { key: 2, label: '选择工作表与预览' },
+  { key: 3, label: '字段映射与校验' },
+  { key: 4, label: '提交导入任务' },
+]
+
+export default function DataImport({ datasets, refreshTick, notify, onDataChanged }) {
+  const dsMeta = datasets || []
+  const [datasetKey, setDatasetKey] = useState('sales_orders')
+  const [file, setFile] = useState(null)
+  const [uploaded, setUploaded] = useState(null)
+  const [uploading, setUploading] = useState(false)
+  const [sheets, setSheets] = useState([])
+  const [sheet, setSheet] = useState('')
+  const [preview, setPreview] = useState(null)
+  const [previewLoading, setPreviewLoading] = useState(false)
+  const [mapping, setMapping] = useState({})
+  const [validation, setValidation] = useState(null)
+  const [validating, setValidating] = useState(false)
+  const [committing, setCommitting] = useState(false)
+  const [lastBatch, setLastBatch] = useState(null)
+  const inputRef = useRef(null)
+  const batchesRes = useLoad(() => api('/import/batches'), [refreshTick])
+  const dataset = useMemo(() => dsMeta.find((d) => d.key === datasetKey), [dsMeta, datasetKey])
+
+  useEffect(() => { setValidation(null) }, [mapping, datasetKey])
+
+  async function handleUpload() {
+    if (!file) { notifyErr('请先选择 CSV 或 XLSX 文件'); return }
+    setUploading(true)
+    setLastBatch(null)
+    try {
+      const up = await uploadFile(file)
+      setUploaded(up)
+      const sh = await api(`/import/files/${up.file_id}/sheets`)
+      setSheets(sh.sheets || [])
+      const first = up.ext === '.csv' ? 'CSV' : ((sh.sheets || [])[0] || '')
+      setSheet(first)
+      await loadPreview(up.file_id, first)
+      toastNotify(`文件「${up.filename}」上传成功`)
+      setFile(null)
+      if (inputRef.current) inputRef.current.value = ''
+    } catch (e) { notifyErr(e.message) } finally { setUploading(false) }
+  }
+
+  const notifyErr = (msg) => notify(msg, 'error')
+  const toastNotify = (msg) => notify(msg, 'success')
+
+  async function loadPreview(fileId, sheetName) {
+    setPreviewLoading(true)
+    setPreview(null)
+    setMapping({})
+    try {
+      const p = await api(`/import/files/${fileId}/preview`, { params: { sheet_name: sheetName || undefined, sample_limit: 50 } })
+      setPreview(p)
+      const sug = await api('/import/suggest', { method: 'POST', body: { file_id: fileId, dataset_type: datasetKey, sheet_name: p.sheet_name } })
+      setMapping(sug.suggested_mapping || {})
+      setValidation(sug.validation || null)
+    } catch (e) { notifyErr(e.message) } finally { setPreviewLoading(false) }
+  }
+
+  async function changeSheet(next) {
+    setSheet(next)
+    if (uploaded) await loadPreview(uploaded.file_id, next)
+  }
+
+  useEffect(() => {
+    if (!uploaded || !preview) return
+    let cancelled = false
+    ;(async () => {
+      try {
+        const sug = await api('/import/suggest', { method: 'POST', body: { file_id: uploaded.file_id, dataset_type: datasetKey, sheet_name: preview.sheet_name } })
+        if (!cancelled) { setMapping(sug.suggested_mapping || {}); setValidation(sug.validation || null) }
+      } catch (e) { /* keep existing mapping */ }
+    })()
+    return () => { cancelled = true }
+  }, [datasetKey])
+
+  async function validateNow() {
+    if (!uploaded || !preview) return
+    setValidating(true)
+    try {
+      const v = await api('/import/validate', { method: 'POST', body: { file_id: uploaded.file_id, dataset_type: datasetKey, sheet_name: preview.sheet_name, mapping } })
+      setValidation(v)
+      toastNotify(v.valid ? '字段映射校验通过' : '字段映射存在缺失或无效列，请调整')
+    } catch (e) { notifyErr(e.message) } finally { setValidating(false) }
+  }
+
+  async function commit() {
+    if (!uploaded || !preview) return
+    setCommitting(true)
+    try {
+      const res = await api('/import/commit', {
+        method: 'POST',
+        body: { file_id: uploaded.file_id, dataset_type: datasetKey, sheet_name: preview.sheet_name, mapping, idempotency_key: crypto.randomUUID() },
+      })
+      const t = await new Promise((resolve) => pollTask(res.task.id, resolve))
+      const batchId = res.batch?.id
+      if (t.status !== 'success') throw new Error(t.error || '导入任务失败')
+      const detail = batchId ? await api(`/import/batches/${batchId}`) : res.batch
+      setLastBatch(detail)
+      toastNotify(`导入完成：新增 ${detail?.inserted_rows ?? 0} 行，更新 ${detail?.updated_rows ?? 0} 行，跳过 ${detail?.skipped_rows ?? 0} 行`)
+      await batchesRes.reload(true)
+      if (onDataChanged) onDataChanged()
+    } catch (e) { notifyErr(e.message) } finally { setCommitting(false) }
+  }
+
+  function downloadTemplate() {
+    if (!dataset) return
+    const headers = dataset.fields.map((f) => f.label)
+    const csv = '\ufeff' + headers.join(',') + '\n'
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `${dataset.key}_template.csv`
+    a.click()
+    URL.revokeObjectURL(url)
+  }
+
+  const step = lastBatch ? 4 : mapping && Object.keys(mapping).length ? 3 : preview ? 2 : uploaded ? 2 : 1
+  const batches = batchesRes.data?.batches || []
+  const columns = preview?.columns || []
+  const sampleRows = preview?.sample_rows || []
+
+  return (
+    <div className="page">
+      <SectionTitle eyebrow="DATA INGESTION & ETL" title="数据导入"
+        desc="支持 CSV / XLSX 上传，自动识别表头并建议字段映射；导入时完成日期/数值标准化、主数据校验、单位换算（写入标准数量与基本单位）、重复行跳过与错误行收集，全程记录批次。"
+        actions={<Button icon={RefreshCw} onClick={() => batchesRes.reload(true)}>刷新批次</Button>} />
+      <ErrorBox error={batchesRes.error} onRetry={() => batchesRes.reload()} />
+      <div className="import-steps">
+        {STEPS.map((s) => (
+          <div key={s.key} className={cx('import-step', step >= s.key && 'done', step === s.key && 'current')}>
+            <span className="step-no">{step > s.key ? '✓' : s.key}</span><b>{s.label}</b>
+          </div>
+        ))}
+      </div>
+      <div className="grid-1-2">
+        <Card title="1. 选择数据集并上传文件" subtitle="支持 .csv 与 .xlsx，单文件不超过 50 MB">
+          <Field label="目标数据集" hint={dataset?.description}>
+            <Select
+              value={datasetKey}
+              onChange={(v) => setDatasetKey(v)}
+              options={dsMeta.map((d) => ({ value: d.key, label: d.label }))}
+              ariaLabel="目标数据集"
+            />
+          </Field>
+          {dataset && (
+            <div className="dataset-schema">
+              <div className="schema-head"><b>字段要求</b><Button size="sm" variant="ghost" icon={FileDown} onClick={downloadTemplate}>下载模板 CSV</Button></div>
+              <div className="schema-fields">
+                {dataset.fields.map((f) => (
+                  <span key={f.key} className={cx('schema-chip', f.required && 'req')} title={f.help || f.label}>
+                    {f.label}{f.required ? ' *' : ''}{f.type === 'date' ? ' · 日期' : f.type === 'number' ? ' · 数值' : f.type === 'bool' ? ' · 布尔' : ''}
+                  </span>
+                ))}
+              </div>
+              <p className="hint-line">业务唯一键：{dataset.key_fields.join(' + ')}；重复业务键会更新已有记录而非累加。</p>
+            </div>
+          )}
+          <div className="drop-zone" onClick={() => inputRef.current?.click()} onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); const f = e.dataTransfer.files?.[0]; if (f) setFile(f) }}>
+            <CloudUpload size={26} />
+            <b>{file ? file.name : '点击选择或拖拽 CSV / XLSX 文件到此处'}</b>
+            <span>{file ? `${fmtBytes(file.size)} · 待上传` : '上传后自动解析工作表并预览前 50 行'}</span>
+            <input ref={inputRef} type="file" accept=".csv,.xlsx" hidden onChange={(e) => setFile(e.target.files?.[0] || null)} />
+          </div>
+          <div className="form-actions">
+            <Button variant="primary" icon={CloudUpload} onClick={handleUpload} disabled={!file || uploading}>{uploading ? '上传解析中…' : '上传并解析'}</Button>
+            {uploaded && <Button icon={RefreshCw} onClick={() => { setUploaded(null); setPreview(null); setSheets([]); setMapping({}); setValidation(null); setLastBatch(null) }}>重新上传</Button>}
+          </div>
+          {uploaded && (
+            <div className="uploaded-info">
+              <Badge tone="teal" dot>已上传</Badge>
+              <b>{uploaded.filename}</b>
+              <span>{fmtBytes(uploaded.size)} · {uploaded.ext} · {fmtDateTime(uploaded.uploaded_at)}</span>
+            </div>
+          )}
+        </Card>
+        <Card title="2. 工作表与数据预览" subtitle={preview ? `工作表 ${preview.sheet_name} · 共 ${preview.row_count} 行数据` : '上传文件后在此预览'}>
+          {!uploaded && <Empty title="等待上传文件" desc="上传 CSV/XLSX 文件后，系统会自动解析表头并显示前 50 行样例数据。" />}
+          {uploaded && sheets.length > 1 && (
+            <div className="sheet-tabs">
+              {sheets.map((s) => <button key={s} type="button" className={cx('sheet-tab', sheet === s && 'active')} onClick={() => changeSheet(s)}>{s}</button>)}
+            </div>
+          )}
+          {previewLoading && <Spinner label="解析文件预览…" />}
+          {preview && !previewLoading && (
+            <>
+              <Warnings items={preview.warnings} />
+              <div className="table-scroll" style={{ maxHeight: 360 }}>
+                <table className="data-table dense preview-table">
+                  <thead><tr><th>#</th>{columns.map((c) => <th key={c.name}>{c.name}<small className="col-type">{c.guessed_type}</small></th>)}</tr></thead>
+                  <tbody>
+                    {sampleRows.map((row, i) => (
+                      <tr key={i}><td className="muted">{i + 1}</td>{columns.map((c, j) => <td key={c.name}>{row[j] === null || row[j] === undefined || row[j] === '' ? <span className="muted">N/A</span> : String(row[j])}</td>)}</tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+        </Card>
+      </div>
+
+      {preview && dataset && (
+        <Card title="3. 字段映射与校验" subtitle="系统已根据表头自动建议映射，可逐字段调整；带 * 为必填字段"
+          actions={<Button icon={CheckCircle2} onClick={validateNow} disabled={validating}>{validating ? '校验中…' : '校验映射'}</Button>}>
+          {validation && (
+            validation.valid
+              ? <Notice tone="success" icon={CheckCircle2}>字段映射校验通过，可以提交导入任务。</Notice>
+              : <Notice tone="danger" icon={XCircle}><b>字段映射未通过：</b>{validation.missing?.length ? ` 缺少必填字段（${validation.missing.join('、')}）` : ''}{validation.invalid_columns?.length ? ` 无效列（${validation.invalid_columns.join('、')}）` : ''}</Notice>
+          )}
+          <div className="mapping-grid">
+            {dataset.fields.map((f) => (
+              <div key={f.key} className={cx('mapping-row', f.required && !mapping[f.key] && 'missing')}>
+                <div className="mapping-label">
+                  <b>{f.label}{f.required ? <em>*</em> : null}</b>
+                  <span>{f.type === 'date' ? '日期' : f.type === 'number' ? '数值' : f.type === 'bool' ? '布尔（是/否/1/0）' : '文本'} · {f.key}</span>
+                  {f.help && <small>{f.help}</small>}
+                </div>
+                <Select
+                  value={mapping[f.key] || ''}
+                  onChange={(v) => setMapping((m) => ({ ...m, [f.key]: v || null }))}
+                  options={[{ value: '', label: '— 不导入 / 未映射 —' }, ...columns.map((c) => ({ value: c.name, label: c.name }))]}
+                  ariaLabel={`${f.label} 字段映射`}
+                />
+                <div className="mapping-sample">
+                  样例：{mapping[f.key] ? (() => { const idx = columns.findIndex((c) => c.name === mapping[f.key]); const v = sampleRows[0]?.[idx]; return v === undefined || v === null || v === '' ? 'N/A' : String(v) })() : 'N/A'}
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className="form-actions">
+            <Button variant="primary" icon={Play} onClick={commit} disabled={committing || !validation?.valid}>{committing ? '正在导入…' : '提交导入任务'}</Button>
+            <span className="hint-line">提交后由后台任务执行标准化与入库；完成后自动刷新异常预警。</span>
+          </div>
+          {!validation?.valid && <Notice tone="amber">请先点击「校验映射」并修正必填字段映射后再提交。</Notice>}
+        </Card>
+      )}
+
+      {lastBatch && (
+        <Card title={`4. 导入结果 · 批次 #${lastBatch.id}`} subtitle={`${lastBatch.dataset_type} · ${lastBatch.filename} · ${lastBatch.status}`}>
+          <div className="batch-stats">
+            <div><span>总行数</span><b>{lastBatch.total_rows}</b></div>
+            <div className="ok"><span>新增</span><b>{lastBatch.inserted_rows}</b></div>
+            <div className="ok"><span>更新</span><b>{lastBatch.updated_rows}</b></div>
+            <div><span>文件内重复/跳过</span><b>{lastBatch.duplicate_rows || 0} / {lastBatch.skipped_rows}</b></div>
+            <div className={lastBatch.warning_count ? 'warn' : ''}><span>警告</span><b>{lastBatch.warning_count}</b></div>
+            <div className={lastBatch.error_count ? 'bad' : ''}><span>错误行</span><b>{lastBatch.error_count}</b></div>
+          </div>
+          {lastBatch.warnings?.length > 0 && <Warnings items={lastBatch.warnings} />}
+          {lastBatch.errors?.length > 0 && <Notice tone="danger"><b>错误行明细：</b><ul>{lastBatch.errors.map((e, i) => <li key={i}>{e}</li>)}</ul></Notice>}
+          <div className="form-actions"><Button icon={Table2} onClick={() => { setLastBatch(null); setUploaded(null); setPreview(null); setSheets([]); setMapping({}); setValidation(null) }}>继续导入其他文件</Button></div>
+        </Card>
+      )}
+
+      <Card title="导入批次历史" subtitle={`共 ${batches.length} 个批次；点击行查看批次详情`}>
+        {batchesRes.loading && !batchesRes.data ? <Spinner /> : batches.length === 0 ? <Empty title="还没有导入批次" desc="上传并提交文件后，批次记录会显示在这里。" /> : (
+          <DataTable columns={[
+            { key: 'id', title: '#', render: (b) => <b>#{b.id}</b>, width: 54 },
+            { key: 'dataset', title: '数据集', render: (b) => <Badge tone="neutral">{b.dataset_type}</Badge> },
+            { key: 'file', title: '文件 / 工作表', render: (b) => <span><b>{b.filename}</b><small className="cell-sub">{b.sheet_name || '—'}</small></span> },
+            { key: 'status', title: '状态', render: (b) => <Badge tone={b.status === 'success' ? 'teal' : b.status === 'failed' ? 'danger' : 'amber'}>{b.status === 'success' ? '成功' : b.status === 'failed' ? '失败' : b.status}</Badge> },
+            { key: 'rows', title: '总行数 / 新增 / 更新 / 跳过', render: (b) => <span className="mono">{b.total_rows} / {b.inserted_rows} / {b.updated_rows} / {b.skipped_rows}</span> },
+            { key: 'issues', title: '警告 / 错误', render: (b) => <span className="flag-line">{b.warning_count ? <Badge tone="amber">警告 {b.warning_count}</Badge> : null}{b.error_count ? <Badge tone="danger">错误 {b.error_count}</Badge> : null}{!b.warning_count && !b.error_count ? <span className="muted">无</span> : null}</span> },
+            { key: 'time', title: '创建 / 完成', render: (b) => <span className="mono small-text">{fmtDateTime(b.created_at)}<small className="cell-sub">完成 {fmtDateTime(b.completed_at)}</small></span> },
+          ]} rows={batches} rowKey={(b) => b.id} onRowClick={(b) => setLastBatch(b)} />
+        )}
+      </Card>
+    </div>
+  )
+}
