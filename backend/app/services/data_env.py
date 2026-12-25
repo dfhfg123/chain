@@ -7,9 +7,10 @@ Data environments isolate operational facts and derived results by the
 """
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
-from .. import db
+from .. import config, db
 from ..util import now_iso
 
 MODE_SIMULATED = "simulated"
@@ -111,9 +112,12 @@ def _env_counts(conn, mode: str) -> tuple[dict[str, int], int, str | None]:
     for t in OPERATIONAL_TABLES:
         counts[t] = conn.execute(f"SELECT COUNT(*) AS c FROM {t} WHERE is_simulated=?", (flag,)).fetchone()["c"]
     master_total = 0
+    master_all = 0
     for t in MASTER_TABLES:
-        master_total += conn.execute(f"SELECT COUNT(*) AS c FROM {t}").fetchone()["c"]
+        master_total += conn.execute(f"SELECT COUNT(*) AS c FROM {t} WHERE is_simulated=?", (flag,)).fetchone()["c"]
+        master_all += conn.execute(f"SELECT COUNT(*) AS c FROM {t}").fetchone()["c"]
     counts["masters"] = master_total
+    counts["masters_all"] = master_all
     total = sum(counts[t] for t in OPERATIONAL_TABLES)
     latest = None
     for t in OPERATIONAL_TABLES:
@@ -121,6 +125,59 @@ def _env_counts(conn, mode: str) -> tuple[dict[str, int], int, str | None]:
         if row and row["m"] and (latest is None or row["m"] > latest):
             latest = row["m"]
     return counts, total, latest
+
+
+CLEAR_MANUAL_TABLES = MASTER_TABLES + OPERATIONAL_TABLES
+
+
+def clear_manual_data(conn) -> dict:
+    """Delete everything produced by manual CSV/XLSX uploads.
+
+    Removes rows with ``is_simulated=0`` from master and operational tables, the
+    manual import batch history, and derived manual results (alerts / MRP runs /
+    reports). Simulated demo data is untouched. If the active environment was
+    ``manual`` it is switched back to ``simulated``.
+    """
+    deleted: dict[str, int] = {}
+    for t in CLEAR_MANUAL_TABLES:
+        cur = conn.execute(f"DELETE FROM {t} WHERE is_simulated=0")
+        deleted[t] = max(cur.rowcount or 0, 0)
+    cur = conn.execute("DELETE FROM import_batches WHERE is_simulated=0")
+    deleted["import_batches"] = max(cur.rowcount or 0, 0)
+    for t in ("alerts", "mrp_runs"):
+        cur = conn.execute(f"DELETE FROM {t} WHERE data_env=?", (MODE_MANUAL,))
+        deleted[t] = max(cur.rowcount or 0, 0)
+    report_files: list[str] = []
+    for r in conn.execute("SELECT file_path FROM reports WHERE data_env=?", (MODE_MANUAL,)).fetchall():
+        if r["file_path"]:
+            report_files.append(r["file_path"])
+    cur = conn.execute("DELETE FROM reports WHERE data_env=?", (MODE_MANUAL,))
+    deleted["reports"] = max(cur.rowcount or 0, 0)
+
+    previous_mode = get_mode(conn)
+    current_mode = previous_mode
+    if previous_mode == MODE_MANUAL:
+        current_mode = set_mode(MODE_SIMULATED, conn)
+
+    # Report XLSX files live under data/reports; remove the manual ones after DB cleanup.
+    for p in report_files:
+        try:
+            path = Path(p)
+            if not path.is_absolute():
+                path = Path(config.ROOT_DIR) / path
+            if path.exists() and path.is_file():
+                path.unlink()
+        except Exception:
+            pass
+
+    deleted["total_facts"] = sum(deleted[t] for t in OPERATIONAL_TABLES)
+    deleted["total_masters"] = sum(deleted[t] for t in MASTER_TABLES)
+    return {
+        "cleared": True,
+        "deleted": deleted,
+        "previous_mode": previous_mode,
+        "current_mode": current_mode,
+    }
 
 
 def environment_payload(conn=None) -> dict:

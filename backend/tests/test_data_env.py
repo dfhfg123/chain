@@ -131,3 +131,74 @@ def test_legacy_migration_adds_data_env_and_prefixes_alert_keys(isolated_data):
     db._run_migrations(conn)
     assert conn.execute("SELECT alert_key FROM alerts WHERE id=1").fetchone()["alert_key"] == "simulated:low_stock:F1:W1:M1"
     conn.close()
+
+
+def test_clear_manual_data_removes_only_manual_rows(client, seeded_headers):
+    h = seeded_headers
+    # Create manual data (masters + facts + batch + derived rows) alongside simulated data
+    with db.connect() as conn:
+        conn.execute("INSERT INTO customers(code,name,is_simulated) VALUES('CUS-01','手动客户',0)")
+        conn.execute("INSERT INTO products(code,name,unit,is_simulated) VALUES('FG-X','手动产品','件',0)")
+        conn.execute(
+            """INSERT INTO sales_orders(order_no,line_no,customer_code,product_code,order_date,required_date,
+               ordered_qty,delivered_qty,unit,standard_ordered_qty,standard_delivered_qty,base_unit,is_simulated)
+               VALUES('SO-MANUAL-DEL','1','CUS-01','FG-X','2026-12-20','2026-12-28',3,0,'件',3,0,'件',0)"""
+        )
+        conn.execute(
+            """INSERT INTO import_batches(dataset_type, filename, status, is_simulated, total_rows, inserted_rows)
+               VALUES('sales_orders','manual.xlsx','success',0,1,1)"""
+        )
+        conn.execute("INSERT INTO alerts(alert_key, data_env, alert_type, severity) VALUES('manual:test','manual','low_stock','warning')")
+        conn.execute("INSERT INTO mrp_runs(as_of, horizon_weeks, status, data_env) VALUES('2026-12-23',8,'success','manual')")
+        conn.execute("INSERT INTO reports(report_type, period_start, period_end, status, data_env) VALUES('daily','2026-12-23','2026-12-23','success','manual')")
+    data_env.set_mode(data_env.MODE_MANUAL)
+
+    env_before = client.get("/api/data-environment", headers=h).json()
+    by_key = {m["key"]: m for m in env_before["modes"]}
+    assert env_before["current"] == "manual"
+    assert by_key["manual"]["counts"]["sales_orders"] == 1
+    sim_orders_before = by_key["simulated"]["counts"]["sales_orders"]
+
+    # Auth required
+    client.cookies.clear()
+    assert client.delete("/api/import/manual-data").status_code == 401
+
+    r = client.delete("/api/import/manual-data", headers=h)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["cleared"] is True
+    assert body["deleted"]["sales_orders"] == 1
+    assert body["deleted"]["customers"] == 1
+    assert body["deleted"]["products"] == 1
+    assert body["deleted"]["import_batches"] == 1
+    assert body["deleted"]["alerts"] == 1
+    assert body["deleted"]["mrp_runs"] == 1
+    assert body["deleted"]["reports"] == 1
+    assert body["previous_mode"] == "manual"
+    assert body["current_mode"] == "simulated"
+    assert body["environment"]["current"] == "simulated"
+
+    with db.connect() as conn:
+        assert conn.execute("SELECT COUNT(*) AS c FROM sales_orders WHERE is_simulated=0").fetchone()["c"] == 0
+        assert conn.execute("SELECT COUNT(*) AS c FROM customers WHERE code='CUS-01'").fetchone()["c"] == 0
+        assert conn.execute("SELECT COUNT(*) AS c FROM import_batches WHERE is_simulated=0").fetchone()["c"] == 0
+        assert conn.execute("SELECT COUNT(*) AS c FROM alerts WHERE data_env='manual'").fetchone()["c"] == 0
+        assert conn.execute("SELECT COUNT(*) AS c FROM mrp_runs WHERE data_env='manual'").fetchone()["c"] == 0
+        assert conn.execute("SELECT COUNT(*) AS c FROM reports WHERE data_env='manual'").fetchone()["c"] == 0
+        # simulated demo data untouched
+        assert conn.execute("SELECT COUNT(*) AS c FROM sales_orders WHERE is_simulated=1").fetchone()["c"] == sim_orders_before
+        assert conn.execute("SELECT COUNT(*) AS c FROM alerts WHERE data_env='simulated'").fetchone()["c"] > 0
+
+    # Overview still shows simulated data
+    overview = client.get("/api/dashboard/overview", headers=h, params={
+        "date_from": "2026-12-01", "date_to": "2026-12-23", "as_of": "2026-12-23",
+    }).json()
+    assert overview["meta"]["is_simulated"] is True
+    assert overview["orders"]["kpis"]["order_lines"] > 0
+
+    # Idempotent: clearing again when nothing manual is a no-op
+    r2 = client.delete("/api/import/manual-data", headers=h)
+    assert r2.status_code == 200
+    assert r2.json()["deleted"]["total_facts"] == 0
+    assert r2.json()["deleted"]["total_masters"] == 0
+    assert r2.json()["current_mode"] == "simulated"

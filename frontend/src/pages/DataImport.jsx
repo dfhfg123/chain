@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
   CheckCircle2, CloudUpload, Database, FileDown, FileSpreadsheet, Info, Play, RefreshCw,
-  RotateCw, Table2, XCircle,
+  RotateCw, Table2, Trash2, XCircle,
 } from 'lucide-react'
 import { api, pollTask, uploadFile } from '../api'
 import Select from '../components/Select'
@@ -24,6 +24,16 @@ const SHEET_HINTS = {
   suppliers: ['供应商'], customers: ['客户'], bom: ['BOM', 'bom'], sales_orders: ['销售订单'],
   production_plans: ['生产计划'], inventory: ['库存'], purchase_orders: ['采购订单'],
 }
+
+// 清除手动数据弹窗中展示的清单
+const MANUAL_TABLES = [
+  { key: 'sales_orders', label: '销售订单' },
+  { key: 'production_plans', label: '生产计划' },
+  { key: 'bom_lines', label: 'BOM' },
+  { key: 'inventory_snapshots', label: '库存快照' },
+  { key: 'purchase_orders', label: '采购订单' },
+  { key: 'masters', label: '主数据合计' },
+]
 
 // 建议导入顺序：主数据先于业务数据
 const DATASET_ORDER = [
@@ -56,8 +66,10 @@ export default function DataImport({ datasets, refreshTick, notify, onDataChange
   const [bulkRunning, setBulkRunning] = useState(false)
   const [bulkResults, setBulkResults] = useState([])
   const [lastBatch, setLastBatch] = useState(null)
+  const [clearing, setClearing] = useState(false)
   const inputRef = useRef(null)
   const batchesRes = useLoad(() => api('/import/batches'), [refreshTick])
+  const envRes = useLoad(() => api('/data-environment'), [refreshTick])
   const dataset = useMemo(() => dsMeta.find((d) => d.key === datasetKey), [dsMeta, datasetKey])
 
   useEffect(() => { setValidation(null) }, [mapping, datasetKey])
@@ -84,6 +96,23 @@ export default function DataImport({ datasets, refreshTick, notify, onDataChange
 
   const notifyErr = (msg) => notify(msg, 'error')
   const toastNotify = (msg) => notify(msg, 'success')
+
+  async function clearManualData() {
+    const manualMode = (envRes.data?.modes || []).find((m) => m.key === 'manual')
+    const total = manualMode?.total_records ?? 0
+    const masters = manualMode?.counts?.masters ?? 0
+    if (!window.confirm(`将永久删除所有手动上传的数据（业务事实 ${total} 行、主数据 ${masters} 行）、手动导入批次、手动环境的 MRP 结果 / 预警 / 报表，并切回「模拟数据」环境。内置模拟数据不受影响。\n\n确定要清除吗？此操作不可撤销。`)) return
+    setClearing(true)
+    try {
+      const res = await api('/import/manual-data', { method: 'DELETE' })
+      const d = res.deleted || {}
+      setLastBatch(null); setBulkResults([]); setUploaded(null); setPreview(null); setSheets([]); setMapping({}); setValidation(null)
+      toastNotify(`已清除手动上传数据：业务事实 ${d.total_facts ?? 0} 行、主数据 ${d.total_masters ?? 0} 行（已切回模拟数据环境）`)
+      await batchesRes.reload(true)
+      await envRes.reload(true)
+      if (onDataChanged) onDataChanged()
+    } catch (e) { notifyErr(e.message) } finally { setClearing(false) }
+  }
 
   async function loadPreview(fileId, sheetName) {
     setPreviewLoading(true)
@@ -208,6 +237,11 @@ export default function DataImport({ datasets, refreshTick, notify, onDataChange
     URL.revokeObjectURL(url)
   }
 
+  const manualMode = (envRes.data?.modes || []).find((m) => m.key === 'manual') || {}
+  const manualCounts = manualMode.counts || {}
+  const manualTotal = manualMode.total_records ?? 0
+  const manualMasters = manualCounts.masters ?? 0
+
   const step = lastBatch ? 4 : mapping && Object.keys(mapping).length ? 3 : preview ? 2 : uploaded ? 2 : 1
   const batches = batchesRes.data?.batches || []
   const columns = preview?.columns || []
@@ -230,6 +264,21 @@ export default function DataImport({ datasets, refreshTick, notify, onDataChange
           </div>
         ))}
       </div>
+      <Card title="手动上传数据管理" subtitle="清除通过 CSV / XLSX 手动导入的数据；内置模拟数据、邮箱配置与定时任务不受影响"
+        actions={<Button variant="danger" icon={Trash2} onClick={clearManualData} disabled={clearing || (!manualTotal && !manualMasters)}>
+          {clearing ? '清除中…' : '清除手动上传数据'}
+        </Button>}>
+        {manualTotal === 0 && manualMasters === 0
+          ? <p className="hint-line">当前没有手动上传的数据。上传并成功导入业务数据后，数据环境会切换为「手动上传数据」，届时可在此一键清除。</p>
+          : (
+            <div className="batch-stats">
+              {MANUAL_TABLES.map((t) => (
+                <div key={t.key}><span>{t.label}</span><b>{manualCounts[t.key] ?? 0}</b></div>
+              ))}
+            </div>
+          )}
+        {manualTotal > 0 && <Notice tone="amber">清除后会删除以上手动数据、手动导入批次记录，以及手动环境的 MRP 结果、异常预警与报表文件，并自动切回「模拟数据」环境。此操作不可撤销；建议先确认模拟数据可用。</Notice>}
+      </Card>
       <div className="grid-1-2">
         <Card title="1. 选择数据集并上传文件" subtitle="支持 .csv 与 .xlsx，单文件不超过 50 MB">
           <Field label="目标数据集" hint={dataset?.description}>

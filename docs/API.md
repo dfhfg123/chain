@@ -67,12 +67,14 @@ Base URL：`http://<host>:<port>`；所有 `/api/*`（除健康检查与登录�
 | POST | `/api/import/commit` | Body `{"file_id","dataset_type","sheet_name","mapping","is_simulated":false,"idempotency_key"}`；创建导入任务并返回 `task`、`batch` |
 | GET | `/api/import/batches` | 导入批次历史 |
 | GET | `/api/import/batches/{batch_id}` | 批次详情（含 warnings/errors、任务号） |
+| DELETE | `/api/import/manual-data` | 清除所有手动上传的数据（`is_simulated=0` 的主数据与业务事实）、手动导入批次及手动环境派生结果（预警 / MRP / 报表），若当前为 `manual` 环境则自动切回 `simulated`；返回 `deleted` 各表计数与最新 `environment` |
 
 导入任务结果（`GET /api/tasks/{id}` 的 `result`）：`{batch_id, total_rows, inserted_rows, updated_rows, skipped_rows, duplicate_rows, warning_count, error_count, warnings, errors}`。导入完成会自动刷新异常预警。
 
 导入与环境：
 - `POST /api/import/commit` 的 `is_simulated` 会写入 `import_batches.is_simulated` 与业务表行，并在任务创建后自动切换环境：`is_simulated=true` → `simulated`，否则 → `manual`。
 - `GET /api/import/batches` 按当前环境过滤（`external` 返回空）；同业务键在模拟与手动环境可共存（唯一约束含 `is_simulated`），重复导入只更新当前环境内记录。
+- `DELETE /api/import/manual-data` 不可撤销：只删除手动上传数据与手动环境派生结果，模拟演示数据、邮箱配置、定时任务和上传源文件（`data/uploads/`）不受影响；无手动数据时重复调用为幂等空操作。
 
 ## 5. 报表
 

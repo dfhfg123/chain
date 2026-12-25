@@ -516,6 +516,16 @@ def import_batch_detail(batch_id: int):
     return _shape_batch(row)
 
 
+@app.delete("/api/import/manual-data", dependencies=[Depends(auth.require_auth)])
+def clear_manual_data():
+    """清除所有手动上传的数据（is_simulated=0）及手动环境派生结果，并切回模拟数据环境。"""
+    with db.connect() as conn:
+        res = data_env.clear_manual_data(conn)
+    with db.connect() as conn:
+        res["environment"] = data_env.environment_payload(conn)
+    return res
+
+
 # ---------------------------------------------------------------------------
 # Reports
 # ---------------------------------------------------------------------------
